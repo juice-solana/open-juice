@@ -1,0 +1,12 @@
+# Auto-trader state file (contains wallet private keys)
+auto-trader-state.json
+
+# Environment
+.env
+.env.*
+
+# Node
+node_modules/
+
+# OS
+.DS_Store
