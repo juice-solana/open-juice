@@ -169,7 +169,8 @@ Updates a wallet's settings. This is how you assign a token, start/stop market m
   "tpOnly": false,
   "accumulation": false,
   "lowSpeed": false,
-  "strategyId": "default"
+  "strategyId": "default",
+  "placeBuy": false
 }
 ```
 
@@ -183,6 +184,23 @@ Updates a wallet's settings. This is how you assign a token, start/stop market m
 | `accumulation` | boolean | Accumulation mode — the bot only buys, never sells |
 | `lowSpeed` | boolean | Uses larger swing ranges for slower, wider trading |
 | `strategyId` | string | Trading strategy ID (must exist in the strategy collection) |
+| `placeBuy` | boolean | Immediately swap 10% of wallet SOL into the target token (capped by market cap tier) |
+
+**`placeBuy` details:**
+
+When `true`, the API swaps 10% of the wallet's SOL balance into the assigned token via Jupiter. The buy size is capped by market cap to prevent oversized buys on low-liquidity tokens:
+
+| Market Cap | Max Buy (SOL) |
+|-----------|---------------|
+| < $100K | 0.3 |
+| $100K–$500K | 1.5 |
+| $500K–$1M | 3 |
+| $1M–$5M | 5 |
+| $5M–$20M | 10 |
+| $20M–$50M | 50 |
+| > $50M | 100 |
+
+The wallet must have a mint assigned and at least 0.02 SOL (gas reserve). If the buy fails, the token update still succeeds — the `buy` object in the response indicates what happened.
 
 **Response:**
 ```json
@@ -203,7 +221,31 @@ Updates a wallet's settings. This is how you assign a token, start/stop market m
     "deactivationReason": null,
     "deactivationPrice": null
   },
-  "message": "MM token updated successfully"
+  "message": "Token updated successfully"
+}
+```
+
+**Response with `placeBuy: true`:**
+```json
+{
+  "success": true,
+  "data": {
+    "id": "65f1a2b3c4d5e6f7a8b9c0d1",
+    "publicKey": "7xKQ...",
+    "mint": "2LzL...pump",
+    "isActive": true,
+    "stopLossPrice": 0.0008,
+    "takeProfitPrice": 0.002
+  },
+  "buy": {
+    "executed": true,
+    "solSpent": 0.15,
+    "txSignature": "3xY7...",
+    "solscanUrl": "https://solscan.io/tx/3xY7...",
+    "maxBuySOL": 1.5,
+    "marketCap": 350000
+  },
+  "message": "Token updated successfully. Initial buy executed."
 }
 ```
 

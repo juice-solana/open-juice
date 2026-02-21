@@ -486,12 +486,22 @@ async function runCycle(client, state, opts) {
       mint: token.mint,
       isActive: true,
       stopLossPrice: slTp.stopLossPrice,
-      takeProfitPrice: slTp.takeProfitPrice
+      takeProfitPrice: slTp.takeProfitPrice,
+      placeBuy: true
     });
 
     if (!editOk) {
       console.error(`    Failed to assign ${sym}: ${editRes?.message}`);
       continue;
+    }
+
+    // Log buy result
+    if (editRes?.buy) {
+      if (editRes.buy.executed) {
+        console.log(`    Initial buy: ${editRes.buy.solSpent.toFixed(4)} SOL (mcap: $${(editRes.buy.marketCap / 1e6).toFixed(2)}M, cap: ${editRes.buy.maxBuySOL} SOL)`);
+      } else {
+        console.log(`    Initial buy skipped: ${editRes.buy.reason}`);
+      }
     }
 
     // Update state
