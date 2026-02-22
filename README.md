@@ -28,6 +28,11 @@ Tools and documentation for the Juice Market Making API.
   - [Custom Scouting Report](#custom-scouting-report)
   - [State File](#state-file)
   - [Tips](#tips)
+- [Custom Scouts](#custom-scouts)
+  - [BirdEye Scanner](#birdeye-scanner)
+  - [How Scoring Works](#how-scoring-works)
+  - [Customizing the Scanner](#customizing-the-scanner)
+  - [Writing Your Own Scout](#writing-your-own-scout)
 
 ---
 
@@ -663,19 +668,11 @@ The file can be a bare array or an object with a `tokens` key. Each token needs 
 [
   {
     "mint": "2LzLh5pHg3nDQz6goTLAvDXfDbSBgAR8qem3bdXdpump",
-    "symbol": "HODL",
+    "symbol": "JUICE",
     "price": 0.001234,
     "score": 82,
     "momentumSignal": 6,
     "priceAction": { "avgATRPercent": 4.5 }
-  },
-  {
-    "mint": "9aBcD1eFgHiJkLmNoPqRsTuVwXyZ2345678abcdefgh",
-    "symbol": "BOME",
-    "price": 0.0089,
-    "score": 91,
-    "momentumSignal": 8,
-    "priceAction": { "avgATRPercent": 6.2 }
   }
 ]
 ```
@@ -706,6 +703,157 @@ The state file contains:
 ### Stopping the Script
 
 Press `Ctrl+C` to stop. Your state is saved after every action, so you can restart at any time. Active wallets will continue trading via the MM bot even while the script is stopped — the script just won't be checking PNL or rotating tokens until you restart it.
+
+---
+
+## Custom Scouts
+
+The `scouts/` folder contains scripts that generate scouting reports from external data sources. These produce JSON files you feed into the auto-trader with `--report-file`, replacing the built-in Juice scouting report with your own token selection logic.
+
+### BirdEye Scanner
+
+The included `scouts/birdeye-scanner.js` pulls trending tokens from the [BirdEye API](https://birdeye.so), scores them for market-making viability, and outputs a report compatible with the auto-trader.
+
+**Requirements:** Node.js 18+, a BirdEye API key (free tier available at [birdeye.so](https://birdeye.so))
+
+```bash
+# Basic scan — outputs scouting-report.json
+node scouts/birdeye-scanner.js YOUR_BIRDEYE_KEY
+
+# Custom output path
+node scouts/birdeye-scanner.js YOUR_BIRDEYE_KEY --out ./my-report.json
+
+# Feed the report into the auto-trader
+node examples/auto-trader.js YOUR_JUICE_KEY --report-file ./my-report.json
+```
+
+**Options:**
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--out PATH` | `./scouting-report.json` | Output file path |
+| `--min-mcap N` | 100,000 | Minimum market cap (USD) |
+| `--max-mcap N` | 50,000,000 | Maximum market cap (USD) |
+| `--min-liquidity N` | 50,000 | Minimum pool liquidity (USD) |
+| `--min-volume N` | 100,000 | Minimum 24h volume (USD) |
+| `--min-holders N` | 500 | Minimum holder count |
+| `--limit N` | 20 | Max tokens in the output report |
+| `--scan-limit N` | 50 | How many trending tokens to pull from BirdEye |
+
+### How Scoring Works
+
+The scanner uses a 100-point scoring system. Only tokens that score 70+ (grade B or higher) make it into the report.
+
+| Category | Max Points | What It Measures |
+|----------|-----------|------------------|
+| **Price Action** | 40 | Trend direction (14), volatility via ATR (13), volume consistency (13) |
+| **Security** | 20 | Freeze authority (-8), mutable metadata (-4), top-10 holder concentration (-4), creator % (-4) |
+| **Liquidity** | 40 | Pool depth (20), liquidity-to-mcap ratio (10), 24h volume health (10) |
+
+**Momentum signal** (0-9) is calculated separately from 1h and 24h price changes. The auto-trader uses this to set take-profit levels — higher momentum = wider TP targets.
+
+### Customizing the Scanner
+
+The scanner is designed to be forked and edited. Here are the most common changes:
+
+**Change the filters** — adjust the CLI defaults or pass flags:
+
+```bash
+# Only look at mid-cap tokens with strong liquidity
+node scouts/birdeye-scanner.js YOUR_KEY --min-mcap 1000000 --max-mcap 20000000 --min-liquidity 200000
+```
+
+**Change how tokens are discovered** — edit the `getTrending` call in Step 1 to use a different BirdEye sort or endpoint. For example, sort by price gainers instead of volume:
+
+```js
+// In createBirdEyeClient, change the sort_by parameter:
+getTrending: (opts = {}) =>
+  request('/defi/token_trending', {
+    sort_by: 'priceChange24hPercent',  // was: 'volume24hUSD'
+    sort_type: 'desc',
+    offset: opts.offset || 0,
+    limit: Math.min(opts.limit || 20, 20)
+  }),
+```
+
+**Change the scoring weights** — edit the `scorePriceAction`, `scoreSecurity`, and `scoreLiquidity` functions. For example, if you want to penalize high volatility more aggressively:
+
+```js
+// In scorePriceAction, change the volatility scoring:
+if (atr >= 2 && atr <= 4) volScore = 13;       // tighter sweet spot
+else if (atr > 4 && atr <= 6) volScore = 8;     // penalize earlier
+else if (atr > 6) volScore = 3;                  // harsh on high vol
+else volScore = 7;
+```
+
+**Change the security rules** — edit `scoreSecurity` to add your own red flags or adjust deduction amounts:
+
+```js
+// Add a custom check for low holder count
+if (holders < 1000) {
+  score -= 4;
+  flags.push('low_holders');
+}
+```
+
+**Change the momentum calculation** — edit `calculateMomentum` to weight different timeframes or use a different formula entirely:
+
+```js
+// Weight 24h change more heavily for slower-moving strategies
+const shortTermScore = Math.min(9, Math.max(0, Math.round((change1h + 10) / 3)));
+const medTermScore = Math.min(9, Math.max(0, Math.round((change24h + 20) / 6)));
+return Math.min(9, Math.round(shortTermScore * 0.3 + medTermScore * 0.7));  // was 0.6 / 0.4
+```
+
+**Change the minimum grade** — the scanner only outputs tokens graded B or higher (score >= 70). Lower this if you want more candidates:
+
+```js
+// In Step 4, change the filter threshold:
+const report = scored
+  .filter(t => t.score >= 60)    // was: 70 (now includes C+ grades)
+  .sort((a, b) => b.score - a.score)
+  .slice(0, opts.limit);
+```
+
+### Writing Your Own Scout
+
+Any script that outputs the right JSON format works with `--report-file`. The minimum required fields per token are `mint` and `price`:
+
+```json
+[
+  {
+    "mint": "2LzLh5pHg3nDQz6goTLAvDXfDbSBgAR8qem3bdXdpump",
+    "symbol": "JUICE",
+    "price": 0.0035
+  }
+]
+```
+
+For the auto-trader to calculate SL/TP automatically, include scoring data:
+
+```json
+[
+  {
+    "mint": "2LzLh5pHg3nDQz6goTLAvDXfDbSBgAR8qem3bdXdpump",
+    "symbol": "JUICE",
+    "price": 0.0035,
+    "score": 82,
+    "momentumSignal": 6,
+    "priceAction": { "avgATRPercent": 4.5 }
+  }
+]
+```
+
+| Field | Used For | Default If Omitted |
+|-------|----------|-------------------|
+| `mint` | Token to trade (required) | — |
+| `price` | SL/TP price calculation (required) | — |
+| `symbol` | Display name in logs | First 8 chars of mint |
+| `score` | Candidate ranking + TP calculation | 70 |
+| `momentumSignal` | TP aggressiveness (0-9) | 0 (conservative +20% TP) |
+| `priceAction.avgATRPercent` | SL width based on volatility | 5% (moderate) |
+
+You can pull token data from any source — BirdEye, DexScreener, Helius, Jupiter, on-chain programs, or your own analytics. As long as the output is a JSON array with `mint` and `price`, the auto-trader will use it.
 
 ---
 

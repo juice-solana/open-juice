@@ -265,7 +265,8 @@ async function runCycle(client, state, opts) {
         entryPrice: null,
         stopLossPrice: w.stopLossPrice || null,
         takeProfitPrice: w.takeProfitPrice || null,
-        status: w.isActive && w.mint ? 'active' : 'idle'
+        status: w.isActive && w.mint ? 'active' : 'idle',
+        mintHistory: w.mint ? [w.mint] : []
       });
     } else {
       // Update status from API (in case MM bot triggered SL)
@@ -273,6 +274,8 @@ async function runCycle(client, state, opts) {
       if (!w.isActive && sw.status === 'active') {
         // Bot deactivated this wallet (SL/TP triggered externally)
         console.log(`  ${(sw.symbol || sw.mint || '').padEnd(10)} deactivated externally (${w.deactivationReason || 'unknown'})`);
+        if (!sw.mintHistory) sw.mintHistory = [];
+        if (sw.mint && !sw.mintHistory.includes(sw.mint)) sw.mintHistory.push(sw.mint);
         sw.status = 'idle';
         sw.mint = null;
         sw.symbol = null;
@@ -311,7 +314,8 @@ async function runCycle(client, state, opts) {
         entryPrice: null,
         stopLossPrice: null,
         takeProfitPrice: null,
-        status: 'idle'
+        status: 'idle',
+        mintHistory: []
       });
 
       saveState(opts.stateFile, state);
@@ -364,6 +368,8 @@ async function runCycle(client, state, opts) {
     wallet.status = 'idle';
     const exitedMint = wallet.mint;
     const exitedSymbol = wallet.symbol;
+    if (!wallet.mintHistory) wallet.mintHistory = [];
+    if (!wallet.mintHistory.includes(exitedMint)) wallet.mintHistory.push(exitedMint);
     wallet.mint = null;
     wallet.symbol = null;
     wallet.enteredAt = null;
@@ -461,10 +467,68 @@ async function runCycle(client, state, opts) {
   }
 
   // Phase 6: Fill empty slots
+  // Match candidates to wallets that have never traded that mint (avoids stale BirdEye PNL).
+  // If no clean wallet exists, create a new one (up to 25 wallet API limit).
   const entries = [];
-  for (let i = 0; i < Math.min(idleWallets.length, approvedCandidates.length); i++) {
-    const wallet = idleWallets[i];
-    const token = approvedCandidates[i];
+  const usedWalletIds = new Set();
+
+  for (const token of approvedCandidates) {
+    let assignWallet;
+
+    // Find an idle wallet that has never traded this mint
+    const wallet = idleWallets.find(w =>
+      !usedWalletIds.has(w.id) &&
+      !(w.mintHistory || []).includes(token.mint)
+    );
+
+    if (!wallet) {
+      // No clean wallet — try to create one if under the 25 limit
+      if (state.wallets.length >= 25) {
+        console.log(`    Skip ${token.symbol || token.mint.slice(0, 8)}: no clean wallet available (25 wallet limit)`);
+        continue;
+      }
+
+      if (opts.dryRun) {
+        console.log(`  [DRY RUN] Would create new wallet for ${token.symbol || token.mint.slice(0, 8)} (all idle wallets have traded this mint)`);
+        continue;
+      }
+
+      console.log(`  Creating new wallet for ${token.symbol || token.mint.slice(0, 8)} (all idle wallets have traded this mint)`);
+      const { data: createRes, ok: createOk } = await client.createToken({});
+      if (!createOk || !createRes?.data) {
+        console.error('    Failed to create wallet:', createRes?.message);
+        continue;
+      }
+
+      const nw = createRes.data;
+      console.log(`    Created wallet: ${nw.publicKey}`);
+
+      const newWallet = {
+        id: nw.id,
+        publicKey: nw.publicKey,
+        privateKey: nw.privateKey,
+        mint: null,
+        symbol: null,
+        enteredAt: null,
+        entryPrice: null,
+        stopLossPrice: null,
+        takeProfitPrice: null,
+        status: 'idle',
+        mintHistory: []
+      };
+      state.wallets.push(newWallet);
+      idleWallets.push(newWallet);
+      saveState(opts.stateFile, state);
+      await sleep(500);
+
+      // Use the newly created wallet
+      usedWalletIds.add(newWallet.id);
+      assignWallet = newWallet;
+    } else {
+      usedWalletIds.add(wallet.id);
+      assignWallet = wallet;
+    }
+
     const slTp = calculateSlTp(token, opts);
 
     if (!slTp) {
@@ -482,7 +546,7 @@ async function runCycle(client, state, opts) {
 
     console.log(`  Entering ${sym} (score:${token.score}, mom:${token.momentumSignal})`);
 
-    const { data: editRes, ok: editOk } = await client.editToken(wallet.id, {
+    const { data: editRes, ok: editOk } = await client.editToken(assignWallet.id, {
       mint: token.mint,
       isActive: true,
       stopLossPrice: slTp.stopLossPrice,
@@ -505,16 +569,16 @@ async function runCycle(client, state, opts) {
     }
 
     // Update state
-    wallet.mint = token.mint;
-    wallet.symbol = sym;
-    wallet.enteredAt = new Date().toISOString();
-    wallet.entryPrice = token.price;
-    wallet.stopLossPrice = slTp.stopLossPrice;
-    wallet.takeProfitPrice = slTp.takeProfitPrice;
-    wallet.status = 'active';
+    assignWallet.mint = token.mint;
+    assignWallet.symbol = sym;
+    assignWallet.enteredAt = new Date().toISOString();
+    assignWallet.entryPrice = token.price;
+    assignWallet.stopLossPrice = slTp.stopLossPrice;
+    assignWallet.takeProfitPrice = slTp.takeProfitPrice;
+    assignWallet.status = 'active';
 
     entries.push({ symbol: sym, score: token.score });
-    console.log(`    Assigned ${sym} → wallet ${wallet.publicKey.slice(0, 8)}... SL:$${slTp.stopLossPrice} TP:$${slTp.takeProfitPrice}`);
+    console.log(`    Assigned ${sym} → wallet ${assignWallet.publicKey.slice(0, 8)}... SL:$${slTp.stopLossPrice} TP:$${slTp.takeProfitPrice}`);
 
     saveState(opts.stateFile, state);
     await sleep(500);

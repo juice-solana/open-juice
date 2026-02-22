@@ -1,6 +1,12 @@
 # Auto-trader state file (contains wallet private keys)
 auto-trader-state.json
 
+# Scouting report output files
+scouting-report.json
+scouting-report-all.json
+my-report.json
+*.report.json
+
 # Environment
 .env
 .env.*
