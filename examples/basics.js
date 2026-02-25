@@ -207,6 +207,47 @@ async function sellAll(client, walletId) {
 }
 
 /**
+ * POST /tokens/:id/buy — Buy a specific SOL amount into the token.
+ *
+ * Executes a real on-chain swap via Jupiter. The buy amount is capped by
+ * the wallet's available SOL (minus 0.02 gas reserve) and the market cap
+ * tier limit — whichever is lower.
+ *
+ * Market cap tiers:
+ *   < $100K     → max 0.9 SOL
+ *   $100K–$500K → max 4.5 SOL
+ *   $500K–$1M   → max 9 SOL
+ *   $1M–$5M     → max 15 SOL
+ *   $5M–$20M    → max 30 SOL
+ *   $20M–$50M   → max 150 SOL
+ *   > $50M      → max 300 SOL
+ */
+async function placeBuy(client, walletId, solAmount) {
+  console.log('\n=== Place Buy ===');
+  console.log('Buys a specified SOL amount into the wallet\'s assigned token.\n');
+  console.log('  ⚠  This executes a real on-chain transaction!\n');
+
+  const amount = parseFloat(solAmount) || 1.0;
+
+  const { data } = await client.request('POST', `/tokens/${walletId}/buy`, {
+    solAmount: amount
+  });
+
+  if (data?.buy) {
+    if (data.buy.executed) {
+      console.log(`\n  SOL spent:   ${data.buy.solSpent}`);
+      console.log(`  Max buy:     ${data.buy.maxBuySOL} SOL (mcap tier)`);
+      console.log(`  Market cap:  $${data.buy.marketCap?.toLocaleString()}`);
+      console.log(`  Tx:          ${data.buy.solscanUrl}`);
+    } else {
+      console.log(`\n  Buy failed:  ${data.buy.reason}`);
+    }
+  }
+
+  return data || null;
+}
+
+/**
  * GET /mints/:mint — Platform-wide data for a token.
  *
  * Shows how many Juice wallets are trading it, total positions,
@@ -284,6 +325,7 @@ const EXAMPLES = {
   'get-balances':     { fn: getBalances,       args: 1, argName: 'WALLET_ID' },
   'get-pnl':          { fn: getPnl,            args: 1, argName: 'WALLET_ID' },
   'sell-all':         { fn: sellAll,           args: 1, argName: 'WALLET_ID' },
+  'place-buy':        { fn: placeBuy,          args: 2, argName: 'WALLET_ID> <SOL_AMOUNT' },
   'mint-details':     { fn: getMintDetails,    args: 1, argName: 'MINT_ADDRESS' },
   'scouting-report':  { fn: getScoutingReport, args: 0 }
 };

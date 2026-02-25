@@ -111,6 +111,7 @@ function createClient(apiKey, baseUrl) {
     getBalances: (id) => request('GET', `/tokens/${id}/balances`),
     getPnl: (id) => request('GET', `/tokens/${id}/pnl`),
     sellAll: (id, outputMint) => request('POST', `/tokens/${id}/sell-all`, { outputMint }),
+    placeBuy: (id, solAmount) => request('POST', `/tokens/${id}/buy`, { solAmount }),
     getMintDetails: (mint) => request('GET', `/mints/${mint}`),
     getScoutingReport: () => request('GET', '/scouting-report')
   };

@@ -17,6 +17,7 @@ Tools and documentation for the Juice Market Making API.
   - [Get Balances](#get-balances)
   - [Get PNL](#get-pnl)
   - [Sell All](#sell-all)
+  - [Place Buy](#place-buy)
   - [Get Mint Details](#get-mint-details)
   - [Get Scouting Report](#get-scouting-report)
 - [Rate Limits](#rate-limits)
@@ -381,6 +382,84 @@ Sells the entire token balance via Jupiter swap. This executes a real on-chain t
 
 ---
 
+### Place Buy
+
+```
+POST /api/mm-api/tokens/:id/buy
+```
+
+Executes an immediate buy of a specified SOL amount into the wallet's assigned token via Jupiter swap. This is a real on-chain transaction.
+
+**Request body:**
+```json
+{
+  "solAmount": 2.5
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `solAmount` | number | Yes | Amount of SOL to spend on the buy. Must be a positive number. |
+
+The actual buy amount is capped by both the wallet's available SOL balance (minus 0.02 SOL gas reserve) and the market cap tier limit — whichever is lower.
+
+**Market cap tiers:**
+
+| Market Cap | Max Buy (SOL) |
+|-----------|---------------|
+| < $100K | 0.9 |
+| $100K–$500K | 4.5 |
+| $500K–$1M | 9 |
+| $1M–$5M | 15 |
+| $5M–$20M | 30 |
+| $20M–$50M | 150 |
+| > $50M | 300 |
+
+**Response:**
+```json
+{
+  "success": true,
+  "data": {
+    "id": "64f1a2b3c4d5e6f7a8b9c0d1",
+    "publicKey": "Abc123...",
+    "mint": "TokenMintAddress..."
+  },
+  "buy": {
+    "executed": true,
+    "solSpent": 2.5,
+    "txSignature": "3xY7...",
+    "solscanUrl": "https://solscan.io/tx/3xY7...",
+    "maxBuySOL": 15,
+    "marketCap": 3500000
+  },
+  "message": "Buy executed: 2.500000 SOL → PUNCH"
+}
+```
+
+**Error responses:**
+
+| Status | Condition |
+|--------|-----------|
+| 400 | `solAmount` missing, not a number, or not positive |
+| 400 | No mint assigned to the wallet |
+| 400 | Insufficient SOL balance (< 0.02 SOL for gas) |
+| 400 | Buy amount too small (< 1000 lamports after caps) |
+| 404 | Token not found or not owned by the authenticated user |
+| 500 | Wallet decryption failure or swap execution error |
+
+**Error response shape:**
+```json
+{
+  "success": false,
+  "buy": { "executed": false, "reason": "Error message" },
+  "message": "Buy failed"
+}
+```
+
+**Note:** The wallet must have a mint assigned before calling this endpoint. Rate limit: 5 requests per 5 minutes (transaction tier).
+
+---
+
 ### Get Mint Details
 
 ```
@@ -519,7 +598,7 @@ Only tokens graded B (score 70-89) or A (score 90+) appear in the report. Tokens
 |------|-----------|-------|
 | Tier 1 (Read) | All GET endpoints | 60 requests / 5 minutes |
 | Tier 2 (Write) | POST, PUT endpoints | 20 requests / 5 minutes |
-| Tier 3 (Transaction) | sell-all | 5 requests / 5 minutes |
+| Tier 3 (Transaction) | sell-all, buy | 5 requests / 5 minutes |
 
 Rate limits are per API key. When exceeded, the API returns `429 Too Many Requests`.
 
