@@ -20,7 +20,9 @@ Tools and documentation for the Juice Market Making API.
   - [Place Buy](#place-buy)
   - [Get Mint Details](#get-mint-details)
   - [Get Scouting Report](#get-scouting-report)
+  - [Withdraw to Privy Wallet](#withdraw-to-privy-wallet)
 - [Rate Limits](#rate-limits)
+- [Strategy and Deactivation Notes](#strategy-and-deactivation-notes)
 - [Auto-Trader Script](#auto-trader-script)
   - [Quick Start](#quick-start)
   - [Configuration](#configuration)
@@ -31,6 +33,7 @@ Tools and documentation for the Juice Market Making API.
   - [Tips](#tips)
 - [Custom Scouts](#custom-scouts)
   - [BirdEye Scanner](#birdeye-scanner)
+  - [Signal Overlay Scout (Generic)](#signal-overlay-scout-generic)
   - [How Scoring Works](#how-scoring-works)
   - [Customizing the Scanner](#customizing-the-scanner)
   - [Writing Your Own Scout](#writing-your-own-scout)
@@ -592,15 +595,58 @@ Only tokens graded B (score 70-89) or A (score 90+) appear in the report. Tokens
 
 ---
 
+### Withdraw to Privy Wallet
+
+```
+POST /api/mm-api/tokens/:id/withdraw-to-privy
+```
+
+Withdraws SOL from an MM wallet to the authenticated user's Privy embedded wallet.
+
+**Request body:**
+```json
+{
+  "amount": 0.5
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `amount` | number | Yes | Amount of SOL to withdraw |
+
+**Notes:**
+- Backend resolves the destination Privy wallet automatically
+- Keep at least 0.01 SOL in the MM wallet for fees
+- Response includes `txSignature` and `solscanUrl`
+
+---
+
 ## Rate Limits
 
 | Tier | Applies To | Limit |
 |------|-----------|-------|
 | Tier 1 (Read) | All GET endpoints | 60 requests / 5 minutes |
 | Tier 2 (Write) | POST, PUT endpoints | 20 requests / 5 minutes |
-| Tier 3 (Transaction) | sell-all, buy | 5 requests / 5 minutes |
+| Tier 3 (Transaction) | sell-all, buy, withdraw-to-privy | 5 requests / 5 minutes |
 
 Rate limits are per API key. When exceeded, the API returns `429 Too Many Requests`.
+
+---
+
+## Strategy and Deactivation Notes
+
+`strategyId` currently supports:
+- `default` — standard MM behavior with optional wallet-level stop-loss and take-profit
+- `agent` — includes additional portfolio-level protections and profit-lock behavior
+
+When the engine deactivates a wallet, `deactivationReason` can include:
+- `stop-loss`
+- `take-profit`
+- `portfolio-take-profit`
+- `portfolio-stop-loss`
+- `profit-lock`
+
+Use `GET /api/mm-api/tokens` as the primary polling endpoint for status and deactivation state.
 
 ---
 
@@ -818,6 +864,61 @@ node examples/auto-trader.js YOUR_JUICE_KEY --report-file ./my-report.json
 | `--min-holders N` | 500 | Minimum holder count |
 | `--limit N` | 20 | Max tokens in the output report |
 | `--scan-limit N` | 50 | How many trending tokens to pull from BirdEye |
+
+### Signal Overlay Scout (Generic)
+
+`scouts/signal-overlay-scout.js` post-processes a base report with optional external signals and writes an auto-trader-compatible report.
+
+```bash
+# Pass-through mode (no external signal service)
+node scouts/signal-overlay-scout.js \
+  --report-file ./scouting-report.json \
+  --out ./signal-report.json
+
+# External signal mode
+node scouts/signal-overlay-scout.js \
+  --report-file ./scouting-report.json \
+  --signal-url http://127.0.0.1:8080 \
+  --out ./signal-report.json
+
+# Or pull base report directly from Juice API
+node scouts/signal-overlay-scout.js \
+  --juice-key YOUR_JUICE_API_KEY \
+  --signal-url http://127.0.0.1:8080 \
+  --out ./signal-report.json
+```
+
+**Options:**
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--report-file PATH` | none | Input report file (`[]` or `{ tokens: [] }`) |
+| `--juice-key KEY` | none | Fetches base report from Juice API when no file is provided |
+| `--base-url URL` | `https://api.juiceeverything.com` | Juice API base URL |
+| `--out PATH` | `./signal-report.json` | Output report path |
+| `--signal-url URL` | off | External signal service base URL |
+| `--signal-api-key KEY` | none | API key for signal service (`x-api-key`) |
+| `--subject-mode MODE` | `mint` | `mint` or `field` |
+| `--subject-field NAME` | `signalSubject` | Field used for `subject-mode=field` |
+| `--subject-prefix PREFIX` | `signal` | Prefix for field subjects (`signal:<value>`) |
+| `--timeout-ms N` | `3000` | Timeout for HTTP calls |
+
+Signal behavior:
+- Known `deny` decision: candidate is removed
+- Known `allow`/`review`: score is blended with external score
+- Cold start (`state` missing/null): neutral pass-through
+- Signal outages/timeouts/5xx/429: degraded fallback to base score
+
+Output remains `--report-file` compatible and can include:
+- `baseScore`
+- `signalSubject`
+- `signal` metadata (`mode`, `decision`, `applied`, `error`, `evaluation`)
+
+Use with auto-trader:
+
+```bash
+node examples/auto-trader.js YOUR_JUICE_API_KEY --report-file ./signal-report.json
+```
 
 ### How Scoring Works
 
