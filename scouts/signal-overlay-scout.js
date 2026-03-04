@@ -18,6 +18,14 @@ const DEFAULT_BASE_URL = 'https://api.juiceeverything.com';
 const DEFAULT_OUTPUT = 'signal-report.json';
 const DEFAULT_TIMEOUT_MS = 3000;
 
+function readOptionValue(args, index, flag) {
+  const value = args[index + 1];
+  if (!value || value.startsWith('--')) {
+    usage(`Missing value for ${flag}`);
+  }
+  return value;
+}
+
 function parseArgs() {
   const args = process.argv.slice(2);
   const opts = {
@@ -35,16 +43,55 @@ function parseArgs() {
 
   for (let i = 0; i < args.length; i++) {
     switch (args[i]) {
-      case '--report-file': opts.reportFile = path.resolve(args[++i]); break;
-      case '--juice-key': opts.juiceKey = args[++i] || null; break;
-      case '--base-url': opts.baseUrl = args[++i] || opts.baseUrl; break;
-      case '--out': opts.out = path.resolve(args[++i]); break;
-      case '--signal-url': opts.signalUrl = args[++i] || null; break;
-      case '--signal-api-key': opts.signalApiKey = args[++i] || null; break;
-      case '--subject-mode': opts.subjectMode = args[++i] || opts.subjectMode; break;
-      case '--subject-field': opts.subjectField = args[++i] || opts.subjectField; break;
-      case '--subject-prefix': opts.subjectPrefix = args[++i] || opts.subjectPrefix; break;
-      case '--timeout-ms': opts.timeoutMs = parseInt(args[++i], 10) || DEFAULT_TIMEOUT_MS; break;
+      case '--report-file': {
+        const value = readOptionValue(args, i, '--report-file');
+        opts.reportFile = path.resolve(value);
+        i++;
+        break;
+      }
+      case '--juice-key':
+        opts.juiceKey = readOptionValue(args, i, '--juice-key');
+        i++;
+        break;
+      case '--base-url':
+        opts.baseUrl = readOptionValue(args, i, '--base-url');
+        i++;
+        break;
+      case '--out': {
+        const value = readOptionValue(args, i, '--out');
+        opts.out = path.resolve(value);
+        i++;
+        break;
+      }
+      case '--signal-url':
+        opts.signalUrl = readOptionValue(args, i, '--signal-url');
+        i++;
+        break;
+      case '--signal-api-key':
+        opts.signalApiKey = readOptionValue(args, i, '--signal-api-key');
+        i++;
+        break;
+      case '--subject-mode':
+        opts.subjectMode = readOptionValue(args, i, '--subject-mode');
+        i++;
+        break;
+      case '--subject-field':
+        opts.subjectField = readOptionValue(args, i, '--subject-field');
+        i++;
+        break;
+      case '--subject-prefix':
+        opts.subjectPrefix = readOptionValue(args, i, '--subject-prefix');
+        i++;
+        break;
+      case '--timeout-ms': {
+        const value = parseInt(readOptionValue(args, i, '--timeout-ms'), 10);
+        if (!Number.isFinite(value) || value <= 0) {
+          usage('Invalid --timeout-ms. Must be a positive integer.');
+        }
+        opts.timeoutMs = value;
+        i++;
+        break;
+      }
       default:
         break;
     }
@@ -97,7 +144,13 @@ function scoreTo100(rawScore) {
   return clamp(Math.round(score), 0, 100);
 }
 
-function trustHeaders(apiKey) {
+function toBaseScore(rawScore) {
+  const score = Number(rawScore);
+  if (!Number.isFinite(score)) return 70;
+  return clamp(Math.round(score), 0, 100);
+}
+
+function signalHeaders(apiKey) {
   const headers = { 'Content-Type': 'application/json' };
   if (apiKey) headers['x-api-key'] = apiKey;
   return headers;
@@ -120,7 +173,7 @@ async function loadBaseReport(opts) {
     const raw = JSON.parse(fs.readFileSync(opts.reportFile, 'utf-8'));
     if (Array.isArray(raw)) return raw;
     if (raw && Array.isArray(raw.tokens)) return raw.tokens;
-    return [];
+    throw new Error('Invalid report format. Expected [] or { tokens: [] }.');
   }
 
   const base = opts.baseUrl.endsWith('/') ? opts.baseUrl.slice(0, -1) : opts.baseUrl;
@@ -152,29 +205,43 @@ function deriveSubject(token, opts) {
 }
 
 function normalizeEvaluation(payload) {
-  if (!payload || typeof payload !== 'object') return null;
+  if (!payload || typeof payload !== 'object') return { kind: 'invalid' };
 
   if (payload.evaluation && typeof payload.evaluation === 'object') {
     return {
+      kind: 'ok',
       decision: payload.evaluation.decision,
       score: payload.evaluation.score,
       state: payload.state
     };
   }
 
-  if (payload.decision !== undefined || payload.score !== undefined) {
+  if (payload.decision !== undefined || payload.score !== undefined || payload.state !== undefined) {
     return {
+      kind: 'ok',
       decision: payload.decision,
       score: payload.score,
       state: payload.state
     };
   }
 
-  return null;
+  return { kind: 'invalid' };
 }
 
-function applySignal(token, baseScore, signalSubject, normalized) {
-  const stateMissing = !normalized || normalized.state === null || normalized.state === undefined;
+function applySignal(baseScore, signalSubject, normalized) {
+  if (!normalized || normalized.kind !== 'ok') {
+    return {
+      drop: false,
+      score: baseScore,
+      signal: {
+        mode: 'degraded',
+        applied: 'base_score',
+        error: 'invalid_payload'
+      }
+    };
+  }
+
+  const stateMissing = normalized.state === null || normalized.state === undefined;
 
   if (stateMissing) {
     return {
@@ -260,7 +327,7 @@ async function fetchSignal(signalUrl, headers, subject, timeoutMs) {
 
 async function run() {
   const opts = parseArgs();
-  const headers = trustHeaders(opts.signalApiKey);
+  const headers = signalHeaders(opts.signalApiKey);
 
   console.log('Signal Overlay Scout');
   console.log(`  Source:       ${opts.reportFile || 'juice-api'}`);
@@ -277,7 +344,7 @@ async function run() {
   let degraded = 0;
 
   for (const token of baseTokens) {
-    const baseScore = clamp(Math.round(Number(token.score ?? 70)), 0, 100);
+    const baseScore = toBaseScore(token.score);
     const signalSubject = deriveSubject(token, opts);
 
     if (!opts.signalUrl || !signalSubject) {
@@ -314,7 +381,7 @@ async function run() {
       }
 
       const normalized = normalizeEvaluation(response.payload);
-      const result = applySignal(token, baseScore, signalSubject, normalized);
+      const result = applySignal(baseScore, signalSubject, normalized);
 
       if (result.signal.mode === 'cold_start') coldStart++;
       if (result.signal.mode === 'degraded') degraded++;
