@@ -897,11 +897,23 @@ node scouts/signal-overlay-scout.js \
 | `--base-url URL` | `https://api.juiceeverything.com` | Juice API base URL |
 | `--out PATH` | `./signal-report.json` | Output report path |
 | `--signal-url URL` | off | External signal service base URL |
-| `--signal-api-key KEY` | none | API key for signal service (`x-api-key`) |
+| `--signal-api-key KEY` | env `SIGNAL_API_KEY` or none | API key for signal service (`x-api-key`) |
+| `--signal-retries N` | `1` | Retries for transient failures (`429`, `5xx`, network) |
+| `--allow-insecure-http` | off | Allow non-HTTPS signal URL outside localhost |
 | `--subject-mode MODE` | `mint` | `mint` or `field` |
 | `--subject-field NAME` | `signalSubject` | Field used for `subject-mode=field` |
 | `--subject-prefix PREFIX` | `signal` | Prefix for field subjects (`signal:<value>`) |
 | `--timeout-ms N` | `3000` | Timeout for HTTP calls |
+
+Signal service contract:
+- Request: `GET <signal-url>/subjects/:subject`
+- Accepted response shape A:
+  - `{ "decision": "allow|review|deny", "score": 0-1000, "state": object|null }`
+- Accepted response shape B:
+  - `{ "evaluation": { "decision": "allow|review|deny", "score": 0-1000 }, "state": object|null }`
+- `404` is treated as cold-start (`state: null`)
+- `429`/`5xx`/network errors are retried up to `--signal-retries`, then degraded to base score
+- Non-local HTTP URLs are rejected by default; use HTTPS or `--allow-insecure-http`
 
 Signal behavior:
 - Known `deny` decision: candidate is removed
@@ -918,6 +930,12 @@ Use with auto-trader:
 
 ```bash
 node examples/auto-trader.js YOUR_JUICE_API_KEY --report-file ./signal-report.json
+```
+
+Run local scout tests:
+
+```bash
+node --test tests/signal-overlay-scout.test.js
 ```
 
 ### How Scoring Works

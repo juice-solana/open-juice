@@ -17,6 +17,7 @@ const path = require('path');
 const DEFAULT_BASE_URL = 'https://api.juiceeverything.com';
 const DEFAULT_OUTPUT = 'signal-report.json';
 const DEFAULT_TIMEOUT_MS = 3000;
+const DEFAULT_SIGNAL_RETRIES = 1;
 
 function readOptionValue(args, index, flag) {
   const value = args[index + 1];
@@ -34,7 +35,9 @@ function parseArgs() {
     baseUrl: DEFAULT_BASE_URL,
     out: path.resolve(process.cwd(), DEFAULT_OUTPUT),
     signalUrl: null,
-    signalApiKey: null,
+    signalApiKey: process.env.SIGNAL_API_KEY || null,
+    signalRetries: DEFAULT_SIGNAL_RETRIES,
+    allowInsecureHttp: false,
     subjectMode: 'mint',
     subjectField: 'signalSubject',
     subjectPrefix: 'signal',
@@ -70,6 +73,18 @@ function parseArgs() {
       case '--signal-api-key':
         opts.signalApiKey = readOptionValue(args, i, '--signal-api-key');
         i++;
+        break;
+      case '--signal-retries': {
+        const value = parseInt(readOptionValue(args, i, '--signal-retries'), 10);
+        if (!Number.isInteger(value) || value < 0 || value > 5) {
+          usage('Invalid --signal-retries. Must be an integer in range 0..5.');
+        }
+        opts.signalRetries = value;
+        i++;
+        break;
+      }
+      case '--allow-insecure-http':
+        opts.allowInsecureHttp = true;
         break;
       case '--subject-mode':
         opts.subjectMode = readOptionValue(args, i, '--subject-mode');
@@ -107,6 +122,11 @@ function parseArgs() {
 
   if (opts.signalUrl) {
     opts.signalUrl = opts.signalUrl.endsWith('/') ? opts.signalUrl.slice(0, -1) : opts.signalUrl;
+    try {
+      validateSignalUrl(opts.signalUrl, opts.allowInsecureHttp);
+    } catch (err) {
+      usage(err.message);
+    }
   }
 
   return opts;
@@ -123,6 +143,8 @@ function usage(error) {
   console.error(`  --out PATH                Output file (default ./${DEFAULT_OUTPUT})`);
   console.error('  --signal-url URL          External signal service URL (optional)');
   console.error('  --signal-api-key KEY      External signal API key (optional)');
+  console.error(`  --signal-retries N        Retries for 429/5xx/network errors (default ${DEFAULT_SIGNAL_RETRIES})`);
+  console.error('  --allow-insecure-http     Allow non-HTTPS signal URL outside localhost');
   console.error('  --subject-mode MODE       mint | field (default mint)');
   console.error('  --subject-field NAME      Field used when subject-mode=field (default signalSubject)');
   console.error('  --subject-prefix PREFIX   Prefix used when subject-mode=field (default signal)');
@@ -156,6 +178,28 @@ function signalHeaders(apiKey) {
   return headers;
 }
 
+function isLocalHost(hostname) {
+  const host = (hostname || '').toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+}
+
+function validateSignalUrl(signalUrl, allowInsecureHttp = false) {
+  let parsed;
+  try {
+    parsed = new URL(signalUrl);
+  } catch {
+    throw new Error('Invalid --signal-url. Expected a full URL.');
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Invalid --signal-url protocol. Use http or https.');
+  }
+
+  if (parsed.protocol === 'http:' && !allowInsecureHttp && !isLocalHost(parsed.hostname)) {
+    throw new Error('Refusing insecure signal URL. Use HTTPS, localhost, or --allow-insecure-http.');
+  }
+}
+
 async function fetchWithTimeout(url, opts, timeoutMs) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -166,6 +210,10 @@ async function fetchWithTimeout(url, opts, timeoutMs) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 async function loadBaseReport(opts) {
@@ -305,24 +353,44 @@ function applySignal(baseScore, signalSubject, normalized) {
   };
 }
 
-async function fetchSignal(signalUrl, headers, subject, timeoutMs) {
+async function fetchSignal(signalUrl, headers, subject, timeoutMs, retries = DEFAULT_SIGNAL_RETRIES) {
   const url = `${signalUrl}/subjects/${encodeURIComponent(subject)}`;
-  const res = await fetchWithTimeout(url, { method: 'GET', headers }, timeoutMs);
+  const maxRetries = Math.max(0, retries);
 
-  if (res.status === 404) {
-    return { ok: true, payload: { state: null } };
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const res = await fetchWithTimeout(url, { method: 'GET', headers }, timeoutMs);
+
+      if (res.status === 404) {
+        return { ok: true, payload: { state: null } };
+      }
+
+      const payload = await res.json().catch(() => null);
+      if (res.ok) {
+        return { ok: true, payload };
+      }
+
+      const isRetryableStatus = res.status === 429 || res.status >= 500;
+      if (isRetryableStatus && attempt < maxRetries) {
+        await sleep(150 * (2 ** attempt));
+        continue;
+      }
+
+      return {
+        ok: false,
+        status: res.status,
+        error: `status_${res.status}`
+      };
+    } catch (err) {
+      if (attempt < maxRetries) {
+        await sleep(150 * (2 ** attempt));
+        continue;
+      }
+      throw err;
+    }
   }
 
-  const payload = await res.json().catch(() => null);
-  if (!res.ok) {
-    return {
-      ok: false,
-      status: res.status,
-      error: `status_${res.status}`
-    };
-  }
-
-  return { ok: true, payload };
+  return { ok: false, status: 0, error: 'request_failed' };
 }
 
 async function run() {
@@ -342,6 +410,7 @@ async function run() {
   let dropped = 0;
   let coldStart = 0;
   let degraded = 0;
+  const signalCache = new Map();
 
   for (const token of baseTokens) {
     const baseScore = toBaseScore(token.score);
@@ -363,7 +432,20 @@ async function run() {
     }
 
     try {
-      const response = await fetchSignal(opts.signalUrl, headers, signalSubject, opts.timeoutMs);
+      let response;
+      if (signalCache.has(signalSubject)) {
+        response = signalCache.get(signalSubject);
+      } else {
+        response = await fetchSignal(
+          opts.signalUrl,
+          headers,
+          signalSubject,
+          opts.timeoutMs,
+          opts.signalRetries
+        );
+        signalCache.set(signalSubject, response);
+      }
+
       if (!response.ok) {
         degraded++;
         output.push({
@@ -429,7 +511,22 @@ async function run() {
   console.log(`  degraded:   ${degraded}`);
 }
 
-run().catch((err) => {
-  console.error(`Fatal: ${err.message}`);
-  process.exit(1);
-});
+if (require.main === module) {
+  run().catch((err) => {
+    console.error(`Fatal: ${err.message}`);
+    process.exit(1);
+  });
+}
+
+module.exports = {
+  applySignal,
+  clamp,
+  deriveSubject,
+  fetchSignal,
+  normalizeEvaluation,
+  parseArgs,
+  run,
+  scoreTo100,
+  toBaseScore,
+  validateSignalUrl
+};
