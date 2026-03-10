@@ -509,6 +509,8 @@ Returns platform-wide data for a token — how many wallets are trading it, tota
 GET /api/mm-api/scouting-report
 ```
 
+> **Note:** This endpoint is only available to API users inside the Juice Terminal. Scouting reports are powered by STUDIO decentralized agents.
+
 Returns the most recent volume scanner report, if one exists within the last 10 minutes. The scouting report contains tokens that have been analyzed and scored for market-making viability.
 
 **Response (200):**
