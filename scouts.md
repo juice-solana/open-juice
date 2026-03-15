@@ -6,22 +6,6 @@ Two token discovery endpoints available on the MM API. Both require API key auth
 
 ---
 
-## Authentication
-
-All requests require a valid MM API key passed as a header:
-
-```
-X-API-Key: <your_api_key>
-```
-
-API keys are generated via `POST /keys/generate` (requires JWT auth + 100 USDC payment). Keys are valid for 30 days.
-
----
-
-# 1. Studio Scout
-
-Token discovery powered by Pump Studio. Returns up to 10 candidate tokens within a market cap range, enriched with volatility analysis, price inflections, market-making recommendations, overcrowding data, and social scores.
-
 ## Endpoint
 
 ```
