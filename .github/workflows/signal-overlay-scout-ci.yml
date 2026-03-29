@@ -1,0 +1,21 @@
+name: signal-overlay-scout-ci
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 18
+      - name: Syntax checks
+        run: |
+          node --check scouts/signal-overlay-scout.js
+          node --check examples/auto-trader.js
+      - name: Scout unit tests
+        run: |
+          node --test tests/signal-overlay-scout.test.js
